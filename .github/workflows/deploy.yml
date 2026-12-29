@@ -24,10 +24,10 @@ jobs:
           python3 - <<'PY'
           import os, re
           s=open('index.html').read()
-          s=re.sub(r'apiKey:"[^"]+"', f'apiKey:"{os.environ["FIREBASE_API_KEY"]}"', s)
-          s=re.sub(r'authDomain:"[^"]+"', f'authDomain:"{os.environ["FIREBASE_AUTH_DOMAIN"]}"', s)
-          s=re.sub(r'projectId:"[^"]+"', f'projectId:"{os.environ["FIREBASE_PROJECT_ID"]}"', s)
-          s=re.sub(r'appId:"[^"]+"', f'appId:"{os.environ["FIREBASE_APP_ID"]}"', s)
+          s=re.sub(r'apiKey: "[^"]+"', f'apiKey: "{os.environ["FIREBASE_API_KEY"]}"', s)
+          s=re.sub(r'authDomain: "[^"]+"', f'authDomain: "{os.environ["FIREBASE_AUTH_DOMAIN"]}"', s)
+          s=re.sub(r'projectId: "[^"]+"', f'projectId: "{os.environ["FIREBASE_PROJECT_ID"]}"', s)
+          s=re.sub(r'appId: "[^"]+"', f'appId: "{os.environ["FIREBASE_APP_ID"]}"', s)
           open('index.html','w').write(s)
           PY
       - uses: actions/configure-pages@v5
