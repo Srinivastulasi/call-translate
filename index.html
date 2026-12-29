@@ -64,7 +64,17 @@
           names.push(user.name);
         }
       });
-      document.getElementById("results").textContent = names.join(", ");
+      const results = document.getElementById("results");
+      results.innerHTML = "";
+      names.forEach((name) => {
+        const button = document.createElement("button");
+        button.textContent = name;
+        button.onclick = () => {
+          document.getElementById("search").value = name;
+          status.textContent = "Selected " + name;
+        };
+        results.appendChild(button);
+      });
     };
 
     document.getElementById("call").onclick = async () => {
