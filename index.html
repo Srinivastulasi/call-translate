@@ -23,6 +23,8 @@
     </select>
     <button id="call">Start Call</button>
     <p id="status">Ready</p>
+    <p id="heard"></p>
+    <p id="translated"></p>
   </div>
 
   <script type="module">
@@ -68,7 +70,21 @@
     document.getElementById("call").onclick = async () => {
       status.textContent = "Calling...";
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      status.textContent = "Mic ready, call connecting";
+      status.textContent = "Mic ready, listening";
+      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const recognition = new Recognition();
+      recognition.lang = "te-IN";
+      recognition.onresult = async (event) => {
+        const text = event.results[0][0].transcript;
+        document.getElementById("heard").textContent = text;
+        const url = "https://api.mymemory.translated.net/get?q=" + encodeURIComponent(text) + "&langpair=te|en";
+        const response = await fetch(url);
+        const data = await response.json();
+        const translated = data.responseData.translatedText;
+        document.getElementById("translated").textContent = translated;
+        speechSynthesis.speak(new SpeechSynthesisUtterance(translated));
+      };
+      recognition.start();
     };
   </script>
 </body>
