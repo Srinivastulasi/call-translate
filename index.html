@@ -15,7 +15,8 @@
   <div class="box">
     <h2>Call Translate</h2>
     <button id="login">Continue with Google</button>
-    <input placeholder="Search name">
+    <input id="search" placeholder="Search name">
+    <div id="results"></div>
     <select>
       <option>Telugu to English</option>
       <option>English to Telugu</option>
@@ -49,6 +50,19 @@
       } catch (error) {
         status.textContent = error.message;
       }
+    };
+
+    document.getElementById("search").oninput = async (event) => {
+      const text = event.target.value.toLowerCase();
+      const snap = await getDocs(collection(db, "users"));
+      const names = [];
+      snap.forEach((item) => {
+        const user = item.data();
+        if ((user.name || "").toLowerCase().includes(text)) {
+          names.push(user.name);
+        }
+      });
+      document.getElementById("results").textContent = names.join(", ");
     };
 
     document.getElementById("call").onclick = () => {
