@@ -65,8 +65,10 @@
       document.getElementById("results").textContent = names.join(", ");
     };
 
-    document.getElementById("call").onclick = () => {
-      status.textContent = "Call screen test ready";
+    document.getElementById("call").onclick = async () => {
+      status.textContent = "Calling...";
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      status.textContent = "Mic ready, call connecting";
     };
   </script>
 </body>
