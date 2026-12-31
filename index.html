@@ -95,12 +95,17 @@
       heardBox.textContent = text;
       errorBox.textContent = "-";
       status.textContent = "Translating...";
-      const pair = languageBox.value === "te-en" ? "te|en" : "en|te";
-      const url = "https://api.mymemory.translated.net/get?q=" + encodeURIComponent(text) + "&langpair=" + pair;
+      const source = languageBox.value === "te-en" ? "te" : "en";
+      const target = languageBox.value === "te-en" ? "en" : "te";
+      const url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + source + "&tl=" + target + "&dt=t&q=" + encodeURIComponent(text);
       try {
         const response = await fetch(url);
+        if (!response.ok) {
+          throw new Error("Translation service busy, malli try chey");
+        }
         const data = await response.json();
-        const translated = data.responseData.translatedText;
+        const parts = data[0].map((part) => part[0]);
+        const translated = parts.join("");
         translatedBox.textContent = translated;
         const voice = new SpeechSynthesisUtterance(translated);
         voice.lang = languageBox.value === "te-en" ? "en-US" : "te-IN";
