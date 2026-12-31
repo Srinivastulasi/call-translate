@@ -209,6 +209,11 @@
       return new Blob([wav], { type: "audio/wav" });
     }
 
+    function cloneStep(message) {
+      voiceStatus.textContent = message;
+      status.textContent = message;
+    }
+
     async function discoverCloneApi() {
       try {
         const response = await fetch(cloneHost + "/config", { credentials: "omit" });
@@ -221,7 +226,7 @@
           return { apiName: match.api_name.replace("/", ""), fnIndex: match.id };
         }
       } catch (error) {
-        voiceStatus.textContent = "Clone service check kaledu, direct try chesthunna.";
+        cloneStep("Step 1: clone service check fail: " + error.message);
       }
       return { apiName: "synthesize_speech", fnIndex: 0 };
     }
@@ -231,7 +236,7 @@
       form.append("files", voiceSampleBlob, "voice.wav");
       const response = await fetch(cloneHost + "/gradio_api/upload", { method: "POST", body: form, credentials: "omit" });
       if (!response.ok) {
-        throw new Error("Voice upload failed");
+        throw new Error("Voice upload fail, HTTP " + response.status);
       }
       const paths = await response.json();
       const path = typeof paths[0] === "string" ? paths[0] : paths[0].path;
@@ -262,11 +267,15 @@
         credentials: "omit"
       });
       if (!join.ok) {
-        throw new Error("Clone call failed");
+        throw new Error("Clone call fail, HTTP " + join.status);
       }
       const joined = await join.json();
       const stream = await fetch(cloneHost + "/gradio_api/call/" + api.apiName + "/" + joined.event_id, { credentials: "omit" });
+      cloneStep("Step 3: queue lo undi, generate avuthundi...");
       const text = await stream.text();
+      if (text.includes("event: error")) {
+        throw new Error("Clone service error ichindi. Queue route try chesthunna.");
+      }
       const lines = text.split("\n");
       for (const line of lines) {
         if (line.startsWith("data:")) {
@@ -276,7 +285,7 @@
           }
         }
       }
-      throw new Error("Clone audio raledu");
+      throw new Error("Clone audio raledu: " + text.slice(0, 120));
     }
 
     function queueCloneEndpoint(api, data) {
@@ -290,14 +299,21 @@
             const output = message.output && message.output.data ? message.output.data[0] : null;
             resolve(cloneFileUrl(output));
           }
+          if (message.msg === "estimation") {
+            cloneStep("Step 3: queue position " + message.rank + ", wait chey...");
+          }
+          if (message.msg === "process_starts") {
+            cloneStep("Step 4: nee tone generate avuthundi...");
+          }
           if (message.msg === "queue_full" || message.success === false) {
             events.close();
-            reject(new Error("Clone queue full"));
+            const detail = message.output && message.output.error ? message.output.error : (message.title || "Clone queue full");
+            reject(new Error(detail));
           }
         };
         events.onerror = () => {
           events.close();
-          reject(new Error("Clone queue error"));
+          reject(new Error("Clone queue connection error"));
         };
         const join = await fetch(cloneHost + "/gradio_api/queue/join", {
           method: "POST",
@@ -307,27 +323,32 @@
         });
         if (!join.ok) {
           events.close();
-          reject(new Error("Clone queue join failed"));
+          reject(new Error("Clone queue join fail, HTTP " + join.status));
         }
       });
     }
 
     async function generateOwnTone(text) {
-      if (!voiceSampleBlob || !document.getElementById("useOwnTone").checked) {
-        return "";
+      if (!voiceSampleBlob) {
+        throw new Error("Voice sample ledu. First record chey.");
       }
+      if (!document.getElementById("useOwnTone").checked) {
+        throw new Error("Own tone use chey checkbox off undi. On chey.");
+      }
+      cloneStep("Step 1: clone service check chesthunna...");
       const api = await discoverCloneApi();
+      cloneStep("Step 2: nee voice sample upload chesthunna...");
       const fileRef = await uploadVoiceSample();
       const data = [text, fileRef, voiceSampleText || voicePrompt];
-      const work = callCloneEndpoint(api, data).catch(() => {
-        return queueCloneEndpoint(api, data);
-      });
+      const work = queueCloneEndpoint(api, data);
       const timeout = new Promise((resolve, reject) => {
         setTimeout(() => {
-          reject(new Error("Clone slow"));
-        }, 35000);
+          reject(new Error("Clone 90 seconds lo raledu. Queue slow undi."));
+        }, 90000);
       });
-      return Promise.race([work, timeout]);
+      const url = await Promise.race([work, timeout]);
+      cloneStep("Step 5: nee tone ready, play chesthunna...");
+      return url;
     }
 
     function playCloneOrFallback(url, text, lang) {
@@ -336,7 +357,10 @@
         return;
       }
       const audio = new Audio(url);
-      audio.play().catch(() => {
+      audio.play().then(() => {
+        cloneStep("Nee tone play avuthundi.");
+      }).catch((error) => {
+        cloneStep("Clone audio play kaledu: " + error.message + ". Computer voice play chesthunna.");
         speakText(text, lang);
       });
     }
@@ -541,9 +565,9 @@
       try {
         const url = await generateOwnTone("మీరు ఎలా ఉన్నారు? నేను బాగున్నాను.");
         playCloneOrFallback(url, "మీరు ఎలా ఉన్నారు? నేను బాగున్నాను.", "te-IN");
-        voiceStatus.textContent = url ? "Nee tone play avuthundi." : "Own tone raledu, computer voice play ayindi.";
       } catch (error) {
-        voiceStatus.textContent = "Own tone fail ayindi. Internet/queue check chesi malli try chey.";
+        cloneStep("Own tone error: " + error.message);
+        errorBox.textContent = error.message;
         speakText("మీరు ఎలా ఉన్నారు? నేను బాగున్నాను.", "te-IN");
       }
     };
@@ -615,7 +639,7 @@
             cloneUrl = await generateOwnTone(translated);
           } catch (error) {
             cloneUrl = "";
-            voiceStatus.textContent = "Own tone slow/fail ayindi, computer voice veltundi.";
+            cloneStep("Own tone error: " + error.message + ". Computer voice veltundi.");
           }
         }
         if (activeCallId && callPartnerUid) {
