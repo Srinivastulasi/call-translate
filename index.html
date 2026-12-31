@@ -26,6 +26,19 @@
       <option value="te-en">Nenu Telugu matladutha, English vellali</option>
       <option value="en-te">Nenu English matladutha, Telugu vellali</option>
     </select>
+    <div class="card">
+      <h3>Naa own tone</h3>
+      <p>10 seconds ee line clear ga chaduvu:</p>
+      <p><b>Hello, this is my voice. I am speaking clearly for ten seconds today.</b></p>
+      <button id="recordVoice">Record My Voice</button>
+      <input id="voiceFile" type="file" accept="audio/*">
+      <input id="voiceText" placeholder="Upload chesina voice lo matladina text">
+      <label><input id="useOwnTone" type="checkbox" checked style="width:auto"> Own tone use chey</label>
+      <button id="testVoice">Test My Tone</button>
+      <button id="deleteVoice" class="red">Delete My Voice</button>
+      <p id="voiceStatus">Voice sample ledu. Record chey leda upload chey.</p>
+      <p>Sample ee phone lone untundi. Telugu tone generate cheyadaniki AI4Bharat ki veltundi.</p>
+    </div>
     <button id="call">Call Selected User</button>
     <div id="incoming" class="card hidden">
       <h3 id="incomingText">Incoming call</h3>
@@ -81,6 +94,252 @@
     let ringTimer = null;
     let callTimeout = null;
     let usersListenerStarted = false;
+    let voiceSampleBlob = null;
+    let voiceSampleText = "";
+    let voiceRecorder = null;
+    let voiceChunks = [];
+    const voicePrompt = "Hello, this is my voice. I am speaking clearly for ten seconds today.";
+    const cloneHost = "https://ai4bharat-indicf5.hf.space";
+    const voiceStatus = document.getElementById("voiceStatus");
+
+    function openVoiceDb() {
+      return new Promise((resolve, reject) => {
+        const request = indexedDB.open("call-translate-voice", 1);
+        request.onupgradeneeded = () => {
+          request.result.createObjectStore("voice");
+        };
+        request.onsuccess = () => {
+          resolve(request.result);
+        };
+        request.onerror = () => {
+          reject(request.error);
+        };
+      });
+    }
+
+    async function saveVoiceSample(blob, text) {
+      const dbVoice = await openVoiceDb();
+      await new Promise((resolve, reject) => {
+        const tx = dbVoice.transaction("voice", "readwrite");
+        tx.objectStore("voice").put({ blob: blob, text: text }, "sample");
+        tx.oncomplete = resolve;
+        tx.onerror = () => {
+          reject(tx.error);
+        };
+      });
+      voiceSampleBlob = blob;
+      voiceSampleText = text;
+      voiceStatus.textContent = "Nee voice sample ee phone lo save ayindi.";
+    }
+
+    async function loadVoiceSample() {
+      try {
+        const dbVoice = await openVoiceDb();
+        const saved = await new Promise((resolve, reject) => {
+          const tx = dbVoice.transaction("voice", "readonly");
+          const request = tx.objectStore("voice").get("sample");
+          request.onsuccess = () => {
+            resolve(request.result);
+          };
+          request.onerror = () => {
+            reject(request.error);
+          };
+        });
+        if (saved && saved.blob) {
+          voiceSampleBlob = saved.blob;
+          voiceSampleText = saved.text || voicePrompt;
+          voiceStatus.textContent = "Nee voice sample ready undi.";
+        }
+      } catch (error) {
+        voiceStatus.textContent = "Voice sample load kaledu.";
+      }
+    }
+
+    async function deleteVoiceSample() {
+      const dbVoice = await openVoiceDb();
+      await new Promise((resolve, reject) => {
+        const tx = dbVoice.transaction("voice", "readwrite");
+        tx.objectStore("voice").delete("sample");
+        tx.oncomplete = resolve;
+        tx.onerror = () => {
+          reject(tx.error);
+        };
+      });
+      voiceSampleBlob = null;
+      voiceSampleText = "";
+      voiceStatus.textContent = "Voice sample delete ayindi.";
+    }
+
+    async function makeWavBlob(blob) {
+      const audioContext = new AudioContext();
+      const buffer = await audioContext.decodeAudioData(await blob.arrayBuffer());
+      const source = buffer.getChannelData(0);
+      const targetRate = 24000;
+      const maxSamples = targetRate * 10;
+      const wanted = Math.min(maxSamples, Math.floor(buffer.duration * targetRate));
+      const samples = new Int16Array(wanted);
+      for (let i = 0; i < wanted; i++) {
+        const index = Math.floor(i * buffer.sampleRate / targetRate);
+        const value = Math.max(-1, Math.min(1, source[index] || 0));
+        samples[i] = value * 32767;
+      }
+      const wav = new ArrayBuffer(44 + samples.length * 2);
+      const view = new DataView(wav);
+      const writeText = (offset, text) => {
+        for (let i = 0; i < text.length; i++) {
+          view.setUint8(offset + i, text.charCodeAt(i));
+        }
+      };
+      writeText(0, "RIFF");
+      view.setUint32(4, 36 + samples.length * 2, true);
+      writeText(8, "WAVEfmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, targetRate, true);
+      view.setUint32(28, targetRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeText(36, "data");
+      view.setUint32(40, samples.length * 2, true);
+      for (let i = 0; i < samples.length; i++) {
+        view.setInt16(44 + i * 2, samples[i], true);
+      }
+      await audioContext.close();
+      return new Blob([wav], { type: "audio/wav" });
+    }
+
+    async function discoverCloneApi() {
+      try {
+        const response = await fetch(cloneHost + "/config", { credentials: "omit" });
+        const config = await response.json();
+        const dependencies = config.dependencies || [];
+        const match = dependencies.find((item) => {
+          return item.api_name && item.inputs && item.inputs.length === 3;
+        });
+        if (match) {
+          return { apiName: match.api_name.replace("/", ""), fnIndex: match.id };
+        }
+      } catch (error) {
+        voiceStatus.textContent = "Clone service check kaledu, direct try chesthunna.";
+      }
+      return { apiName: "synthesize_speech", fnIndex: 0 };
+    }
+
+    async function uploadVoiceSample() {
+      const form = new FormData();
+      form.append("files", voiceSampleBlob, "voice.wav");
+      const response = await fetch(cloneHost + "/gradio_api/upload", { method: "POST", body: form, credentials: "omit" });
+      if (!response.ok) {
+        throw new Error("Voice upload failed");
+      }
+      const paths = await response.json();
+      const path = typeof paths[0] === "string" ? paths[0] : paths[0].path;
+      return { path: path, orig_name: "voice.wav", meta: { _type: "gradio.FileData" } };
+    }
+
+    function cloneFileUrl(file) {
+      if (!file) {
+        return "";
+      }
+      if (typeof file === "string") {
+        return file.startsWith("http") ? file : cloneHost + "/gradio_api/file=" + file;
+      }
+      if (file.url) {
+        return file.url;
+      }
+      if (file.path) {
+        return cloneHost + "/gradio_api/file=" + file.path;
+      }
+      return "";
+    }
+
+    async function callCloneEndpoint(api, data) {
+      const join = await fetch(cloneHost + "/gradio_api/call/" + api.apiName, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data: data }),
+        credentials: "omit"
+      });
+      if (!join.ok) {
+        throw new Error("Clone call failed");
+      }
+      const joined = await join.json();
+      const stream = await fetch(cloneHost + "/gradio_api/call/" + api.apiName + "/" + joined.event_id, { credentials: "omit" });
+      const text = await stream.text();
+      const lines = text.split("\n");
+      for (const line of lines) {
+        if (line.startsWith("data:")) {
+          const parsed = JSON.parse(line.slice(5).trim());
+          if (Array.isArray(parsed) && parsed[0]) {
+            return cloneFileUrl(parsed[0]);
+          }
+        }
+      }
+      throw new Error("Clone audio raledu");
+    }
+
+    function queueCloneEndpoint(api, data) {
+      return new Promise(async (resolve, reject) => {
+        const sessionHash = Math.random().toString(36).slice(2) + Date.now().toString(36);
+        const events = new EventSource(cloneHost + "/gradio_api/queue/data?session_hash=" + sessionHash);
+        events.onmessage = (event) => {
+          const message = JSON.parse(event.data);
+          if (message.msg === "process_completed") {
+            events.close();
+            const output = message.output && message.output.data ? message.output.data[0] : null;
+            resolve(cloneFileUrl(output));
+          }
+          if (message.msg === "queue_full" || message.success === false) {
+            events.close();
+            reject(new Error("Clone queue full"));
+          }
+        };
+        events.onerror = () => {
+          events.close();
+          reject(new Error("Clone queue error"));
+        };
+        const join = await fetch(cloneHost + "/gradio_api/queue/join", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ data: data, fn_index: api.fnIndex, session_hash: sessionHash }),
+          credentials: "omit"
+        });
+        if (!join.ok) {
+          events.close();
+          reject(new Error("Clone queue join failed"));
+        }
+      });
+    }
+
+    async function generateOwnTone(text) {
+      if (!voiceSampleBlob || !document.getElementById("useOwnTone").checked) {
+        return "";
+      }
+      const api = await discoverCloneApi();
+      const fileRef = await uploadVoiceSample();
+      const data = [text, fileRef, voiceSampleText || voicePrompt];
+      const work = callCloneEndpoint(api, data).catch(() => {
+        return queueCloneEndpoint(api, data);
+      });
+      const timeout = new Promise((resolve, reject) => {
+        setTimeout(() => {
+          reject(new Error("Clone slow"));
+        }, 35000);
+      });
+      return Promise.race([work, timeout]);
+    }
+
+    function playCloneOrFallback(url, text, lang) {
+      if (!url) {
+        speakText(text, lang);
+        return;
+      }
+      const audio = new Audio(url);
+      audio.play().catch(() => {
+        speakText(text, lang);
+      });
+    }
 
     function unlockVoice() {
       const unlock = new SpeechSynthesisUtterance(" ");
@@ -198,7 +457,7 @@
           heardBox.textContent = user.lastOriginal || "-";
           translatedBox.textContent = user.lastText || "-";
           status.textContent = "Avathala nunchi vachindi";
-          speakText(user.lastText || "", user.lastLang || "en-US");
+          playCloneOrFallback(user.lastAudioUrl || "", user.lastText || "", user.lastLang || "en-US");
         }
       });
     }
@@ -223,6 +482,75 @@
       status.textContent = "Welcome " + currentName + ". Vere user ni search chesi select chey.";
       startUsersListener();
     });
+
+    loadVoiceSample();
+
+    document.getElementById("recordVoice").onclick = async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        voiceChunks = [];
+        voiceRecorder = new MediaRecorder(stream);
+        voiceRecorder.ondataavailable = (event) => {
+          voiceChunks.push(event.data);
+        };
+        voiceRecorder.onstop = async () => {
+          stream.getTracks().forEach((track) => {
+            track.stop();
+          });
+          const raw = new Blob(voiceChunks, { type: voiceRecorder.mimeType });
+          const wav = await makeWavBlob(raw);
+          await saveVoiceSample(wav, voicePrompt);
+        };
+        voiceRecorder.start();
+        voiceStatus.textContent = "Recording... paina line chaduvu. 10 seconds.";
+        setTimeout(() => {
+          if (voiceRecorder && voiceRecorder.state === "recording") {
+            voiceRecorder.stop();
+          }
+        }, 10000);
+      } catch (error) {
+        voiceStatus.textContent = "Mic permission ivvu, leda voice file upload chey.";
+      }
+    };
+
+    document.getElementById("voiceFile").onchange = async (event) => {
+      const file = event.target.files[0];
+      if (!file) {
+        return;
+      }
+      const text = document.getElementById("voiceText").value.trim();
+      if (!text) {
+        voiceStatus.textContent = "First voice lo matladina text type chey, tarvata file select chey.";
+        return;
+      }
+      try {
+        const wav = await makeWavBlob(file);
+        await saveVoiceSample(wav, text);
+      } catch (error) {
+        voiceStatus.textContent = "Ee audio file open kaledu. WAV leda M4A try chey.";
+      }
+    };
+
+    document.getElementById("testVoice").onclick = async () => {
+      unlockVoice();
+      if (!voiceSampleBlob) {
+        voiceStatus.textContent = "First nee voice record chey leda upload chey.";
+        return;
+      }
+      voiceStatus.textContent = "Nee tone test chesthunna...";
+      try {
+        const url = await generateOwnTone("మీరు ఎలా ఉన్నారు? నేను బాగున్నాను.");
+        playCloneOrFallback(url, "మీరు ఎలా ఉన్నారు? నేను బాగున్నాను.", "te-IN");
+        voiceStatus.textContent = url ? "Nee tone play avuthundi." : "Own tone raledu, computer voice play ayindi.";
+      } catch (error) {
+        voiceStatus.textContent = "Own tone fail ayindi. Internet/queue check chesi malli try chey.";
+        speakText("మీరు ఎలా ఉన్నారు? నేను బాగున్నాను.", "te-IN");
+      }
+    };
+
+    document.getElementById("deleteVoice").onclick = () => {
+      deleteVoiceSample();
+    };
 
     document.getElementById("login").onclick = async () => {
       unlockVoice();
@@ -280,11 +608,21 @@
         const parts = data[0].map((part) => part[0]);
         const translated = parts.join("");
         translatedBox.textContent = translated;
+        let cloneUrl = "";
+        if (target === "te" && voiceSampleBlob) {
+          status.textContent = "Nee tone ready chesthunna...";
+          try {
+            cloneUrl = await generateOwnTone(translated);
+          } catch (error) {
+            cloneUrl = "";
+            voiceStatus.textContent = "Own tone slow/fail ayindi, computer voice veltundi.";
+          }
+        }
         if (activeCallId && callPartnerUid) {
-          await saveMyDoc({ lastTo: callPartnerUid, lastCallId: activeCallId, lastSeq: Date.now(), lastOriginal: text, lastText: translated, lastLang: targetLang });
+          await saveMyDoc({ lastTo: callPartnerUid, lastCallId: activeCallId, lastSeq: Date.now(), lastOriginal: text, lastText: translated, lastLang: targetLang, lastAudioUrl: cloneUrl });
           status.textContent = listening ? "Pampesa. Listening, speak now" : "Pampesa";
         } else {
-          speakText(translated, targetLang);
+          playCloneOrFallback(cloneUrl, translated, targetLang);
           status.textContent = listening ? "Listening, speak now" : "Done";
         }
       } catch (error) {
