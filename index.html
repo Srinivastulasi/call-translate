@@ -8,7 +8,11 @@
     body { font-family: Arial, sans-serif; margin: 0; background: #f7f7f7; }
     .box { max-width: 420px; margin: auto; padding: 24px; }
     button { width: 100%; padding: 14px; margin: 8px 0; border: 0; border-radius: 12px; background: #2563eb; color: white; }
+    button.red { background: #dc2626; }
+    button.green { background: #16a34a; }
     select, input { width: 100%; padding: 12px; margin: 8px 0; box-sizing: border-box; }
+    .card { background: white; border-radius: 12px; padding: 16px; margin: 12px 0; }
+    .hidden { display: none; }
   </style>
 </head>
 <body>
@@ -17,12 +21,23 @@
     <button id="login">Continue with Google</button>
     <input id="search" placeholder="Search name">
     <div id="results"></div>
+    <p id="selected">Selected: -</p>
     <select id="language">
-      <option value="te-en">Telugu to English</option>
-      <option value="en-te">English to Telugu</option>
+      <option value="te-en">Nenu Telugu matladutha, English vellali</option>
+      <option value="en-te">Nenu English matladutha, Telugu vellali</option>
     </select>
-    <button id="call">Start Call</button>
-    <p id="status">Ready</p>
+    <button id="call">Call Selected User</button>
+    <div id="incoming" class="card hidden">
+      <h3 id="incomingText">Incoming call</h3>
+      <button id="accept" class="green">Accept</button>
+      <button id="reject" class="red">Reject</button>
+    </div>
+    <div id="callScreen" class="card hidden">
+      <h3 id="callWith">In call</h3>
+      <button id="speak">Start Speaking</button>
+      <button id="endCall" class="red">End Call</button>
+    </div>
+    <p id="status">Ready. First Google login chey.</p>
     <p>Heard: <span id="heard">-</span></p>
     <p>Translated: <span id="translated">-</span></p>
     <p>Error: <span id="error">-</span></p>
@@ -32,8 +47,8 @@
 
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-    import { getAuth, GoogleAuthProvider, signInWithPopup } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-    import { getFirestore, doc, setDoc, collection, getDocs } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+    import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+    import { getFirestore, doc, setDoc, collection, getDocs, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
     const firebaseConfig = {
       apiKey: "__FIREBASE_API_KEY__",
@@ -51,67 +66,227 @@
     const errorBox = document.getElementById("error");
     const languageBox = document.getElementById("language");
     let currentUid = "";
+    let currentName = "";
+    let selectedUid = "";
+    let selectedName = "";
     let recognition = null;
     let listening = false;
+    let activeCallId = "";
+    let callPartnerUid = "";
+    let callPartnerName = "";
+    let incomingCallId = "";
+    let incomingFromUid = "";
+    let incomingFromName = "";
+    let lastSeenSeq = 0;
+    let ringTimer = null;
+    let callTimeout = null;
+    let usersListenerStarted = false;
+
+    function unlockVoice() {
+      const unlock = new SpeechSynthesisUtterance(" ");
+      unlock.volume = 0;
+      speechSynthesis.speak(unlock);
+    }
+
+    function speakText(text, lang) {
+      const voice = new SpeechSynthesisUtterance(text);
+      voice.lang = lang;
+      speechSynthesis.cancel();
+      speechSynthesis.speak(voice);
+    }
+
+    async function saveMyDoc(data) {
+      await setDoc(doc(db, "users", currentUid), data, { merge: true });
+    }
+
+    function stopRinging() {
+      if (ringTimer) {
+        clearInterval(ringTimer);
+        ringTimer = null;
+      }
+      if (navigator.vibrate) {
+        navigator.vibrate(0);
+      }
+    }
+
+    function startRinging() {
+      stopRinging();
+      const beep = () => {
+        try {
+          const audio = new AudioContext();
+          const tone = audio.createOscillator();
+          tone.frequency.value = 880;
+          tone.connect(audio.destination);
+          tone.start();
+          tone.stop(audio.currentTime + 0.4);
+        } catch (error) {
+          errorBox.textContent = "-";
+        }
+        if (navigator.vibrate) {
+          navigator.vibrate(400);
+        }
+      };
+      beep();
+      ringTimer = setInterval(beep, 2000);
+    }
+
+    function showCallScreen(name) {
+      document.getElementById("incoming").classList.add("hidden");
+      document.getElementById("callScreen").classList.remove("hidden");
+      document.getElementById("callWith").textContent = "In call with " + name;
+      status.textContent = "Call connected. Start Speaking nokki matladu.";
+    }
+
+    function hideCallScreen() {
+      document.getElementById("callScreen").classList.add("hidden");
+      document.getElementById("incoming").classList.add("hidden");
+    }
+
+    async function endCall(message) {
+      stopRinging();
+      stopListening();
+      if (callTimeout) {
+        clearTimeout(callTimeout);
+        callTimeout = null;
+      }
+      const endedCallId = activeCallId || incomingCallId;
+      activeCallId = "";
+      incomingCallId = "";
+      callPartnerUid = "";
+      callPartnerName = "";
+      hideCallScreen();
+      status.textContent = message || "Call ended";
+      if (currentUid && endedCallId) {
+        try {
+          await saveMyDoc({ callState: "ended", endedCallId: endedCallId, callingTo: "", acceptedCallId: "" });
+        } catch (error) {
+          errorBox.textContent = error.message;
+        }
+      }
+    }
+
+    function handleUsersSnapshot(snap) {
+      const now = Date.now();
+      snap.forEach((item) => {
+        const user = item.data();
+        if (item.id !== currentUid && user.callingTo === currentUid && user.callState === "ringing" && now - (user.callStartedAt || 0) < 60000) {
+          if (!activeCallId && incomingCallId !== user.callId) {
+            incomingCallId = user.callId;
+            incomingFromUid = item.id;
+            incomingFromName = user.name || "User";
+            document.getElementById("incomingText").textContent = incomingFromName + " calling...";
+            document.getElementById("incoming").classList.remove("hidden");
+            status.textContent = "Incoming call. Accept nokku.";
+            startRinging();
+          }
+        }
+        if (activeCallId && item.id === callPartnerUid && user.acceptedCallId === activeCallId) {
+          if (callTimeout) {
+            clearTimeout(callTimeout);
+            callTimeout = null;
+          }
+          showCallScreen(callPartnerName);
+        }
+        if (activeCallId && item.id === callPartnerUid && user.rejectedCallId === activeCallId) {
+          endCall("Avathala vallu call reject chesaru");
+        }
+        if (activeCallId && item.id === callPartnerUid && user.endedCallId === activeCallId) {
+          endCall("Avathala vallu call end chesaru");
+        }
+        if (activeCallId && item.id !== currentUid && user.lastTo === currentUid && user.lastCallId === activeCallId && (user.lastSeq || 0) > lastSeenSeq) {
+          lastSeenSeq = user.lastSeq;
+          heardBox.textContent = user.lastOriginal || "-";
+          translatedBox.textContent = user.lastText || "-";
+          status.textContent = "Avathala nunchi vachindi";
+          speakText(user.lastText || "", user.lastLang || "en-US");
+        }
+      });
+    }
+
+    function startUsersListener() {
+      if (usersListenerStarted) {
+        return;
+      }
+      usersListenerStarted = true;
+      onSnapshot(collection(db, "users"), handleUsersSnapshot, (error) => {
+        errorBox.textContent = error.message;
+      });
+    }
+
+    onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        return;
+      }
+      currentUid = user.uid;
+      currentName = user.displayName || "User";
+      await saveMyDoc({ name: currentName, email: user.email });
+      status.textContent = "Welcome " + currentName + ". Vere user ni search chesi select chey.";
+      startUsersListener();
+    });
 
     document.getElementById("login").onclick = async () => {
+      unlockVoice();
       try {
-        const result = await signInWithPopup(auth, new GoogleAuthProvider());
-        currentUid = result.user.uid;
-        await setDoc(doc(db, "users", result.user.uid), { name: result.user.displayName, email: result.user.email }, { merge: true });
-        status.textContent = "Welcome " + result.user.displayName;
+        await signInWithPopup(auth, new GoogleAuthProvider());
       } catch (error) {
         status.textContent = error.message;
       }
     };
 
     document.getElementById("search").oninput = async (event) => {
+      if (!currentUid) {
+        status.textContent = "First Google login chey";
+        return;
+      }
       const text = event.target.value.toLowerCase();
       const snap = await getDocs(collection(db, "users"));
-      const names = [];
+      const results = document.getElementById("results");
+      results.innerHTML = "";
       snap.forEach((item) => {
         if (item.id === currentUid) {
           return;
         }
         const user = item.data();
         if ((user.name || "").toLowerCase().includes(text)) {
-          names.push(user.name);
+          const button = document.createElement("button");
+          button.textContent = user.name;
+          button.onclick = () => {
+            selectedUid = item.id;
+            selectedName = user.name;
+            document.getElementById("search").value = user.name;
+            document.getElementById("selected").textContent = "Selected: " + user.name;
+            status.textContent = user.name + " select ayyaru. Call nokku.";
+            results.innerHTML = "";
+          };
+          results.appendChild(button);
         }
-      });
-      const results = document.getElementById("results");
-      results.innerHTML = "";
-      names.forEach((name) => {
-        const button = document.createElement("button");
-        button.textContent = name;
-        button.onclick = () => {
-          document.getElementById("search").value = name;
-          status.textContent = "Selected " + name;
-        };
-        results.appendChild(button);
       });
     };
 
-    async function translateAndSpeak(text) {
+    async function translateAndSend(text) {
       heardBox.textContent = text;
       errorBox.textContent = "-";
       status.textContent = "Translating...";
       const source = languageBox.value === "te-en" ? "te" : "en";
       const target = languageBox.value === "te-en" ? "en" : "te";
+      const targetLang = target === "en" ? "en-US" : "te-IN";
       const url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + source + "&tl=" + target + "&dt=t&q=" + encodeURIComponent(text);
       try {
         const response = await fetch(url);
         if (!response.ok) {
-          throw new Error("Translation service busy, malli try chey");
+          throw new Error("Translation service busy");
         }
         const data = await response.json();
         const parts = data[0].map((part) => part[0]);
         const translated = parts.join("");
         translatedBox.textContent = translated;
-        const voice = new SpeechSynthesisUtterance(translated);
-        voice.lang = languageBox.value === "te-en" ? "en-US" : "te-IN";
-        speechSynthesis.cancel();
-        speechSynthesis.speak(voice);
-        status.textContent = listening ? "Listening, speak now" : "Done";
+        if (activeCallId && callPartnerUid) {
+          await saveMyDoc({ lastTo: callPartnerUid, lastCallId: activeCallId, lastSeq: Date.now(), lastOriginal: text, lastText: translated, lastLang: targetLang });
+          status.textContent = listening ? "Pampesa. Listening, speak now" : "Pampesa";
+        } else {
+          speakText(translated, targetLang);
+          status.textContent = listening ? "Listening, speak now" : "Done";
+        }
       } catch (error) {
         errorBox.textContent = "Translation failed. Internet check chey.";
         status.textContent = "Translation error";
@@ -119,27 +294,31 @@
     }
 
     document.getElementById("translateText").onclick = () => {
+      unlockVoice();
       const text = document.getElementById("typed").value.trim();
       if (text) {
-        translateAndSpeak(text);
+        translateAndSend(text);
       }
     };
 
-    document.getElementById("call").onclick = () => {
-      const unlock = new SpeechSynthesisUtterance(" ");
-      unlock.volume = 0;
-      speechSynthesis.speak(unlock);
-      if (listening) {
-        listening = false;
-        recognition.stop();
-        document.getElementById("call").textContent = "Start Call";
-        status.textContent = "Stopped";
-        return;
+    function stopListening() {
+      listening = false;
+      if (recognition) {
+        try {
+          recognition.stop();
+        } catch (error) {
+          errorBox.textContent = "-";
+        }
       }
+      document.getElementById("speak").textContent = "Start Speaking";
+    }
+
+    function startListening() {
+      unlockVoice();
       const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!Recognition) {
-        errorBox.textContent = "Ee browser lo voice recognition ledu. Link ni Safari lo open chey, leda kindha type chesi Translate Text nokku.";
-        status.textContent = "Voice not supported in this browser";
+        errorBox.textContent = "Ee browser lo voice recognition ledu. Safari lo open chey, leda type chey.";
+        status.textContent = "Voice not supported";
         return;
       }
       recognition = new Recognition();
@@ -154,16 +333,15 @@
           const result = event.results[i];
           heardBox.textContent = result[0].transcript;
           if (result.isFinal) {
-            translateAndSpeak(result[0].transcript);
+            translateAndSend(result[0].transcript);
           }
         }
       };
       recognition.onerror = (event) => {
         errorBox.textContent = event.error;
         if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-          listening = false;
-          document.getElementById("call").textContent = "Start Call";
-          status.textContent = "Mic permission ivvu, leda Safari lo open chey";
+          stopListening();
+          status.textContent = "Mic permission ivvu. Telugu Apple lo ledu, English select chey leda type chey.";
         }
       };
       recognition.onend = () => {
@@ -180,13 +358,84 @@
       try {
         listening = true;
         recognition.start();
-        document.getElementById("call").textContent = "Stop Call";
+        document.getElementById("speak").textContent = "Stop Speaking";
         status.textContent = "Mic start chesthunna...";
       } catch (error) {
         listening = false;
         errorBox.textContent = error.message;
         status.textContent = "Mic start kaledu";
       }
+    }
+
+    document.getElementById("speak").onclick = () => {
+      if (listening) {
+        stopListening();
+        status.textContent = "Speaking stopped";
+        return;
+      }
+      startListening();
+    };
+
+    document.getElementById("call").onclick = async () => {
+      unlockVoice();
+      if (!currentUid) {
+        status.textContent = "First Google login chey";
+        return;
+      }
+      if (!selectedUid) {
+        status.textContent = "First vere user ni search chesi select chey";
+        return;
+      }
+      if (activeCallId) {
+        status.textContent = "Already call lo unnav";
+        return;
+      }
+      activeCallId = currentUid + "-" + Date.now();
+      callPartnerUid = selectedUid;
+      callPartnerName = selectedName;
+      lastSeenSeq = Date.now();
+      try {
+        await saveMyDoc({ callState: "ringing", callingTo: selectedUid, callId: activeCallId, callStartedAt: Date.now(), acceptedCallId: "", rejectedCallId: "", endedCallId: "" });
+        status.textContent = selectedName + " ki call chesthunna... Avathala phone lo Accept nokkali.";
+        callTimeout = setTimeout(() => {
+          endCall("Answer ledu. Malli try chey.");
+        }, 60000);
+      } catch (error) {
+        errorBox.textContent = error.message;
+        activeCallId = "";
+      }
+    };
+
+    document.getElementById("accept").onclick = async () => {
+      unlockVoice();
+      stopRinging();
+      activeCallId = incomingCallId;
+      callPartnerUid = incomingFromUid;
+      callPartnerName = incomingFromName;
+      lastSeenSeq = Date.now();
+      try {
+        await saveMyDoc({ callState: "in-call", acceptedCallId: activeCallId, callingTo: "", rejectedCallId: "", endedCallId: "" });
+        showCallScreen(callPartnerName);
+      } catch (error) {
+        errorBox.textContent = error.message;
+      }
+    };
+
+    document.getElementById("reject").onclick = async () => {
+      stopRinging();
+      const rejectedId = incomingCallId;
+      incomingCallId = "";
+      hideCallScreen();
+      status.textContent = "Call reject chesav";
+      try {
+        await saveMyDoc({ callState: "idle", rejectedCallId: rejectedId, callingTo: "" });
+      } catch (error) {
+        errorBox.textContent = error.message;
+      }
+    };
+
+    document.getElementById("endCall").onclick = () => {
+      endCall("Call ended");
     };
   </script>
 </body>
