@@ -547,13 +547,23 @@
       const targetLang = target === "en" ? "en-US" : "te-IN";
       const url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + source + "&tl=" + target + "&dt=t&q=" + encodeURIComponent(text);
       try {
-        const response = await fetch(url);
-        if (!response.ok) {
-          throw new Error("Translation service busy");
+        let translated = "";
+        try {
+          const response = await fetch(url);
+          if (!response.ok) {
+            throw new Error("Translation service busy");
+          }
+          const data = await response.json();
+          translated = data[0].map((part) => part[0]).join("");
+        } catch (firstError) {
+          const fallbackUrl = "https://api.mymemory.translated.net/get?q=" + encodeURIComponent(text) + "&langpair=" + source + "|" + target;
+          const fallback = await fetch(fallbackUrl);
+          if (!fallback.ok) {
+            throw firstError;
+          }
+          const fallbackData = await fallback.json();
+          translated = fallbackData.responseData.translatedText;
         }
-        const data = await response.json();
-        const parts = data[0].map((part) => part[0]);
-        const translated = parts.join("");
         translatedBox.textContent = translated;
         let cloneUrl = "";
         if (target === "te" && voiceSampleBlob) {
