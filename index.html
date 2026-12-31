@@ -99,7 +99,7 @@
     let voiceRecorder = null;
     let voiceChunks = [];
     const voicePrompt = "Hello, this is my voice. I am speaking clearly for ten seconds today.";
-    const cloneHost = "https://ai4bharat-indicf5.hf.space";
+    const cloneWorkerUrl = "https://call-translate-own-tone.tulasisrinivas1816.workers.dev";
     const voiceStatus = document.getElementById("voiceStatus");
 
     function openVoiceDb() {
@@ -214,118 +214,12 @@
       status.textContent = message;
     }
 
-    async function discoverCloneApi() {
-      try {
-        const response = await fetch(cloneHost + "/config", { credentials: "omit" });
-        const config = await response.json();
-        const dependencies = config.dependencies || [];
-        const match = dependencies.find((item) => {
-          return item.api_name && item.inputs && item.inputs.length === 3;
-        });
-        if (match) {
-          return { apiName: match.api_name.replace("/", ""), fnIndex: match.id };
-        }
-      } catch (error) {
-        cloneStep("Step 1: clone service check fail: " + error.message);
+    function workerBaseUrl() {
+      let url = cloneWorkerUrl;
+      if (!url || url.startsWith("__")) {
+        url = localStorage.getItem("cloneWorkerUrl") || "";
       }
-      return { apiName: "synthesize_speech", fnIndex: 0 };
-    }
-
-    async function uploadVoiceSample() {
-      const form = new FormData();
-      form.append("files", voiceSampleBlob, "voice.wav");
-      const response = await fetch(cloneHost + "/gradio_api/upload", { method: "POST", body: form, credentials: "omit" });
-      if (!response.ok) {
-        throw new Error("Voice upload fail, HTTP " + response.status);
-      }
-      const paths = await response.json();
-      const path = typeof paths[0] === "string" ? paths[0] : paths[0].path;
-      return { path: path, orig_name: "voice.wav", meta: { _type: "gradio.FileData" } };
-    }
-
-    function cloneFileUrl(file) {
-      if (!file) {
-        return "";
-      }
-      if (typeof file === "string") {
-        return file.startsWith("http") ? file : cloneHost + "/gradio_api/file=" + file;
-      }
-      if (file.url) {
-        return file.url;
-      }
-      if (file.path) {
-        return cloneHost + "/gradio_api/file=" + file.path;
-      }
-      return "";
-    }
-
-    async function callCloneEndpoint(api, data) {
-      const join = await fetch(cloneHost + "/gradio_api/call/" + api.apiName, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ data: data }),
-        credentials: "omit"
-      });
-      if (!join.ok) {
-        throw new Error("Clone call fail, HTTP " + join.status);
-      }
-      const joined = await join.json();
-      const stream = await fetch(cloneHost + "/gradio_api/call/" + api.apiName + "/" + joined.event_id, { credentials: "omit" });
-      cloneStep("Step 3: queue lo undi, generate avuthundi...");
-      const text = await stream.text();
-      if (text.includes("event: error")) {
-        throw new Error("Clone service error ichindi. Queue route try chesthunna.");
-      }
-      const lines = text.split("\n");
-      for (const line of lines) {
-        if (line.startsWith("data:")) {
-          const parsed = JSON.parse(line.slice(5).trim());
-          if (Array.isArray(parsed) && parsed[0]) {
-            return cloneFileUrl(parsed[0]);
-          }
-        }
-      }
-      throw new Error("Clone audio raledu: " + text.slice(0, 120));
-    }
-
-    function queueCloneEndpoint(api, data) {
-      return new Promise(async (resolve, reject) => {
-        const sessionHash = Math.random().toString(36).slice(2) + Date.now().toString(36);
-        const events = new EventSource(cloneHost + "/gradio_api/queue/data?session_hash=" + sessionHash);
-        events.onmessage = (event) => {
-          const message = JSON.parse(event.data);
-          if (message.msg === "process_completed") {
-            events.close();
-            const output = message.output && message.output.data ? message.output.data[0] : null;
-            resolve(cloneFileUrl(output));
-          }
-          if (message.msg === "estimation") {
-            cloneStep("Step 3: queue position " + message.rank + ", wait chey...");
-          }
-          if (message.msg === "process_starts") {
-            cloneStep("Step 4: nee tone generate avuthundi...");
-          }
-          if (message.msg === "queue_full" || message.success === false) {
-            events.close();
-            const detail = message.output && message.output.error ? message.output.error : (message.title || "Clone queue full");
-            reject(new Error(detail));
-          }
-        };
-        events.onerror = () => {
-          events.close();
-          reject(new Error("Clone queue connection error"));
-        };
-        const join = await fetch(cloneHost + "/gradio_api/queue/join", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ data: data, fn_index: api.fnIndex, session_hash: sessionHash }),
-          credentials: "omit"
-        });
-        if (!join.ok) {
-          events.close();
-          reject(new Error("Clone queue join fail, HTTP " + join.status));
-        }
-      });
+      return url.replace(/\/+$/, "");
     }
 
     async function generateOwnTone(text) {
@@ -335,20 +229,49 @@
       if (!document.getElementById("useOwnTone").checked) {
         throw new Error("Own tone use chey checkbox off undi. On chey.");
       }
-      cloneStep("Step 1: clone service check chesthunna...");
-      const api = await discoverCloneApi();
-      cloneStep("Step 2: nee voice sample upload chesthunna...");
-      const fileRef = await uploadVoiceSample();
-      const data = [text, fileRef, voiceSampleText || voicePrompt];
-      const work = queueCloneEndpoint(api, data);
-      const timeout = new Promise((resolve, reject) => {
-        setTimeout(() => {
-          reject(new Error("Clone 90 seconds lo raledu. Queue slow undi."));
-        }, 90000);
+      const baseUrl = workerBaseUrl();
+      if (!baseUrl.startsWith("https://")) {
+        throw new Error("Own tone worker URL set cheyale. Worker deploy chesi URL pettalli.");
+      }
+      if (!auth.currentUser) {
+        throw new Error("First Google login chey, tarvata own tone test chey.");
+      }
+      cloneStep("Step 1: nee tone worker ki pampisthunna...");
+      const idToken = await auth.currentUser.getIdToken();
+      const form = new FormData();
+      form.append("voice", voiceSampleBlob, "voice.wav");
+      form.append("referenceText", voiceSampleText || voicePrompt);
+      form.append("targetText", text);
+      cloneStep("Step 2: nee voice sample upload ayindi, queue lo undi...");
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        controller.abort();
+      }, 150000);
+      let response = null;
+      try {
+        response = await fetch(baseUrl + "/clone", {
+          method: "POST",
+          headers: { "Authorization": "Bearer " + idToken },
+          body: form,
+          signal: controller.signal
+        });
+      } catch (error) {
+        if (error.name === "AbortError") {
+          throw new Error("Own tone 150 seconds lo raledu. Queue slow undi.");
+        }
+        throw new Error("Own tone worker connect kaledu: " + error.message);
+      } finally {
+        clearTimeout(timer);
+      }
+      const result = await response.json().catch(() => {
+        return {};
       });
-      const url = await Promise.race([work, timeout]);
-      cloneStep("Step 5: nee tone ready, play chesthunna...");
-      return url;
+      if (!response.ok || !result.audioUrl) {
+        const detail = result.detail ? " " + result.detail : "";
+        throw new Error((result.error || "Own tone fail, HTTP " + response.status) + detail);
+      }
+      cloneStep("Step 3: nee tone ready, play chesthunna...");
+      return result.audioUrl;
     }
 
     function playCloneOrFallback(url, text, lang) {
