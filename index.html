@@ -17,14 +17,17 @@
     <button id="login">Continue with Google</button>
     <input id="search" placeholder="Search name">
     <div id="results"></div>
-    <select>
-      <option>Telugu to English</option>
-      <option>English to Telugu</option>
+    <select id="language">
+      <option value="te-en">Telugu to English</option>
+      <option value="en-te">English to Telugu</option>
     </select>
     <button id="call">Start Call</button>
     <p id="status">Ready</p>
-    <p id="heard"></p>
-    <p id="translated"></p>
+    <p>Heard: <span id="heard">-</span></p>
+    <p>Translated: <span id="translated">-</span></p>
+    <p>Error: <span id="error">-</span></p>
+    <input id="typed" placeholder="Voice work kakapothe ikkada type chey">
+    <button id="translateText">Translate Text</button>
   </div>
 
   <script type="module">
@@ -43,10 +46,18 @@
     const auth = getAuth(app);
     const db = getFirestore(app);
     const status = document.getElementById("status");
+    const heardBox = document.getElementById("heard");
+    const translatedBox = document.getElementById("translated");
+    const errorBox = document.getElementById("error");
+    const languageBox = document.getElementById("language");
+    let currentUid = "";
+    let recognition = null;
+    let listening = false;
 
     document.getElementById("login").onclick = async () => {
       try {
         const result = await signInWithPopup(auth, new GoogleAuthProvider());
+        currentUid = result.user.uid;
         await setDoc(doc(db, "users", result.user.uid), { name: result.user.displayName, email: result.user.email }, { merge: true });
         status.textContent = "Welcome " + result.user.displayName;
       } catch (error) {
@@ -59,6 +70,9 @@
       const snap = await getDocs(collection(db, "users"));
       const names = [];
       snap.forEach((item) => {
+        if (item.id === currentUid) {
+          return;
+        }
         const user = item.data();
         if ((user.name || "").toLowerCase().includes(text)) {
           names.push(user.name);
@@ -77,24 +91,97 @@
       });
     };
 
-    document.getElementById("call").onclick = async () => {
-      status.textContent = "Calling...";
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      status.textContent = "Mic ready, listening";
-      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      const recognition = new Recognition();
-      recognition.lang = "te-IN";
-      recognition.onresult = async (event) => {
-        const text = event.results[0][0].transcript;
-        document.getElementById("heard").textContent = text;
-        const url = "https://api.mymemory.translated.net/get?q=" + encodeURIComponent(text) + "&langpair=te|en";
+    async function translateAndSpeak(text) {
+      heardBox.textContent = text;
+      errorBox.textContent = "-";
+      status.textContent = "Translating...";
+      const pair = languageBox.value === "te-en" ? "te|en" : "en|te";
+      const url = "https://api.mymemory.translated.net/get?q=" + encodeURIComponent(text) + "&langpair=" + pair;
+      try {
         const response = await fetch(url);
         const data = await response.json();
         const translated = data.responseData.translatedText;
-        document.getElementById("translated").textContent = translated;
-        speechSynthesis.speak(new SpeechSynthesisUtterance(translated));
+        translatedBox.textContent = translated;
+        const voice = new SpeechSynthesisUtterance(translated);
+        voice.lang = languageBox.value === "te-en" ? "en-US" : "te-IN";
+        speechSynthesis.cancel();
+        speechSynthesis.speak(voice);
+        status.textContent = listening ? "Listening, speak now" : "Done";
+      } catch (error) {
+        errorBox.textContent = "Translation failed. Internet check chey.";
+        status.textContent = "Translation error";
+      }
+    }
+
+    document.getElementById("translateText").onclick = () => {
+      const text = document.getElementById("typed").value.trim();
+      if (text) {
+        translateAndSpeak(text);
+      }
+    };
+
+    document.getElementById("call").onclick = () => {
+      const unlock = new SpeechSynthesisUtterance(" ");
+      unlock.volume = 0;
+      speechSynthesis.speak(unlock);
+      if (listening) {
+        listening = false;
+        recognition.stop();
+        document.getElementById("call").textContent = "Start Call";
+        status.textContent = "Stopped";
+        return;
+      }
+      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!Recognition) {
+        errorBox.textContent = "Ee browser lo voice recognition ledu. Link ni Safari lo open chey, leda kindha type chesi Translate Text nokku.";
+        status.textContent = "Voice not supported in this browser";
+        return;
+      }
+      recognition = new Recognition();
+      recognition.lang = languageBox.value === "te-en" ? "te-IN" : "en-IN";
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.onstart = () => {
+        status.textContent = "Listening, speak now";
       };
-      recognition.start();
+      recognition.onresult = (event) => {
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const result = event.results[i];
+          heardBox.textContent = result[0].transcript;
+          if (result.isFinal) {
+            translateAndSpeak(result[0].transcript);
+          }
+        }
+      };
+      recognition.onerror = (event) => {
+        errorBox.textContent = event.error;
+        if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+          listening = false;
+          document.getElementById("call").textContent = "Start Call";
+          status.textContent = "Mic permission ivvu, leda Safari lo open chey";
+        }
+      };
+      recognition.onend = () => {
+        if (listening) {
+          setTimeout(() => {
+            try {
+              recognition.start();
+            } catch (error) {
+              errorBox.textContent = error.message;
+            }
+          }, 500);
+        }
+      };
+      try {
+        listening = true;
+        recognition.start();
+        document.getElementById("call").textContent = "Stop Call";
+        status.textContent = "Mic start chesthunna...";
+      } catch (error) {
+        listening = false;
+        errorBox.textContent = error.message;
+        status.textContent = "Mic start kaledu";
+      }
     };
   </script>
 </body>
