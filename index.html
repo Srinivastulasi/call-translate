@@ -499,13 +499,15 @@
       deleteVoiceSample();
     };
 
-    document.getElementById("login").onclick = async () => {
-      unlockVoice();
-      try {
-        await signInWithPopup(auth, new GoogleAuthProvider());
-      } catch (error) {
-        status.textContent = error.message;
-      }
+    document.getElementById("login").onclick = () => {
+      const loginPromise = signInWithPopup(auth, new GoogleAuthProvider());
+      loginPromise.then(() => {
+        unlockVoice();
+      });
+      loginPromise.catch((error) => {
+        status.textContent = "Login complete kaledu. Page refresh chesi malli Google login nokku.";
+        errorBox.textContent = error.message;
+      });
     };
 
     document.getElementById("search").oninput = async (event) => {
