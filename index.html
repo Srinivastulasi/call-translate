@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Call Translate</title>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <style>
     body { font-family: Arial, sans-serif; margin: 0; background: #f7f7f7; }
     .box { max-width: 420px; margin: auto; padding: 24px; }
@@ -60,7 +61,7 @@
 
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-    import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+    import { getAuth, GoogleAuthProvider, signInWithCredential, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
     import { getFirestore, doc, setDoc, collection, getDocs, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
     const firebaseConfig = {
@@ -500,13 +501,30 @@
     };
 
     document.getElementById("login").onclick = () => {
-      const loginPromise = signInWithPopup(auth, new GoogleAuthProvider());
-      loginPromise.then(() => {
-        unlockVoice();
-      });
-      loginPromise.catch((error) => {
+      if (!window.google || !google.accounts || !google.accounts.id) {
         status.textContent = "Login complete kaledu. Page refresh chesi malli Google login nokku.";
-        errorBox.textContent = error.message;
+        errorBox.textContent = "Google login script load kaledu.";
+        return;
+      }
+      google.accounts.id.initialize({
+        client_id: "750693389438-70smdu1397j7qsnvlcj1e4htsai322hf.apps.googleusercontent.com",
+        callback: (response) => {
+          const credential = GoogleAuthProvider.credential(response.credential);
+          const loginPromise = signInWithCredential(auth, credential);
+          loginPromise.then(() => {
+            unlockVoice();
+          });
+          loginPromise.catch((error) => {
+            status.textContent = "Login complete kaledu. Page refresh chesi malli Google login nokku.";
+            errorBox.textContent = error.message;
+          });
+        }
+      });
+      google.accounts.id.prompt((notification) => {
+        if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
+          status.textContent = "Login complete kaledu. Page refresh chesi malli Google login nokku.";
+          errorBox.textContent = "Google login prompt kanipinchaledu.";
+        }
       });
     };
 
